@@ -254,8 +254,10 @@ sends it, and it sends that one order once.
 **The Paper view**, and `python -m app paper`, show what the paper account holds,
 checked against the same exit rules as the positions page, with a way to close each
 trade. They also list any order still working, with the account's word for where it
-stands and a way to cancel it. Paper and real are never mixed: `data/positions.json` is
-not touched.
+stands and a way to cancel it. When the account holds shares, which an option that is
+exercised or assigned leaves behind, they say how many and of what, and that is all the
+app does with shares. Paper and real are never mixed: `data/positions.json` is not
+touched.
 
 **The journal** keeps each paper trade from its order to its end:
 
@@ -296,8 +298,9 @@ in memory, so you can try the whole flow with no keys.
   trade, so it also carries whatever led you to choose it.
 - **An option held to expiry is settled on paper, not followed.** The journal records
   what exercising it paid at that day's close. If it expired in the money, Alpaca
-  exercises or assigns it, which leaves shares in the paper account. The app does not
-  show or close those.
+  exercises or assigns it, which leaves shares in the paper account. The Paper view
+  says the account holds them, and stops there: it shows no result for shares and
+  cannot close them, which is done at Alpaca.
 - **Alpaca may sell a position for you on its last day.** When a bought option is in the
   money and the paper account could not carry its exercise (a put with no shares behind
   it, say), Alpaca sells it shortly before the contract stops trading, with a market

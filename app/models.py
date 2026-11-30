@@ -425,6 +425,15 @@ class PaperHolding:
 
 
 @dataclass(frozen=True)
+class PaperShares:
+    """Shares in the paper account. The app says they are there, and does nothing else with them."""
+
+    symbol: str
+    side: str  # "long" or "short"
+    quantity: float  # a paper account can hold part of a share
+
+
+@dataclass(frozen=True)
 class PaperAccount:
     options_level: int | None  # 1: covered calls and cash-secured puts. 2: also buying. 3: also spreads.
     buying_power: float | None  # what the account can put into options, in dollars
@@ -547,3 +556,6 @@ class PaperReview:
     trades: list[Trade]  # newest first
     summary: dict[str, list[SignalRow]]  # by lens
     warnings: list[str] = field(default_factory=list)
+    # Shares the account holds, which an exercise or an assignment leaves behind. They are named and not followed.
+    shares: list[PaperShares] = field(default_factory=list)
+    shares_note: str | None = None  # the same in words, made once in app/paper.py. None when it holds none.

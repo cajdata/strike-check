@@ -44,6 +44,7 @@ from app.models import (
     Order,
     PaperHolding,
     PaperReview,
+    PaperShares,
     PositionCheck,
     PositionsReview,
     ScanResult,
@@ -76,6 +77,29 @@ EXPIRED = (
     "and the journal then records how it ended."
 )
 SHARES = 100
+# What goes after the shares the account holds are named. A fact about the app, and no word on what to do with them.
+NOT_FOLLOWED = (
+    "This app shows no result for shares and cannot close them: that is done at Alpaca. "
+    "An option that is exercised or assigned leaves shares behind, or a debt of them."
+)
+
+
+def shares_note(shares: list[PaperShares]) -> str | None:
+    """The shares the account holds, in words, for every surface to show as they are. None when it holds none."""
+
+    def said(side: str, lead: str) -> str:
+        mine = sorted((s for s in shares if s.side == side), key=lambda s: s.symbol)
+        if not mine:
+            return ""
+        names = [f"{s.quantity:,.10g} {s.symbol}" for s in mine]
+        one = len(mine) == 1 and mine[0].quantity == 1
+        return f"{lead} {', '.join(names[:-1])}{' and ' if names[1:] else ''}{names[-1]} share{'' if one else 's'}"
+
+    held = said("long", "also holds")
+    owed = said("short", "is short" if held else "is also short")
+    if not (held or owed):
+        return None
+    return f"The paper account {' and '.join(part for part in (held, owed) if part)}. {NOT_FOLLOWED}"
 
 
 class PaperError(RuntimeError):
@@ -663,7 +687,7 @@ class PaperDesk:
                     warnings.append(f"{what} could not be read: {err}")
                     return None
 
-            account = held = orders = None
+            account = held = orders = shares = None
             if self.broker is None:
                 warnings.extend([self.why] if self.why else [])
             else:
@@ -687,6 +711,9 @@ class PaperDesk:
                         trades, orders, held if whole else None, today, now, lookup=self.broker.order, close_on=self._close_on
                     )
                     self.journal.save(changed)
+                # Last, and only to be named. Nothing above waits on it, and the journal never reads it: a trade
+                # held to expiry is settled at the close, whatever the exercise then left in the account.
+                shares = fetch("The shares in the paper account", self.broker.shares)
 
             checked, opened_by = self._held_review(held, trades, warnings)
             return PaperReview(
@@ -700,6 +727,8 @@ class PaperDesk:
                 trades=sorted(trades, key=lambda t: t.ordered, reverse=True),
                 summary=signals.summary(trades),
                 warnings=list(dict.fromkeys(warnings)),
+                shares=shares or [],
+                shares_note=shares_note(shares or []),
             )
 
     def _held_review(
