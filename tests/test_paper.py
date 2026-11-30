@@ -20,7 +20,7 @@ from app.analysis import signals
 from app.broker import AlpacaPaper, BrokerError, DemoBroker
 from app.config import ConfigError, Settings, load_settings
 from app.journal import Journal, StoreError
-from app.models import ClosingOrder, Exit, Order, PaperAccount, PaperHolding, PaperReview, Trade
+from app.models import ClosingOrder, Exit, Order, PaperAccount, PaperHolding, PaperReview, PaperShares, Trade
 from app.paper import PaperDesk, PaperError, reconcile
 from app.providers.demo import DemoMarket
 from app.scanner import ScanRequest, build_scanner
@@ -607,6 +607,7 @@ class Account:
         self.listed: dict[str, Order] = {}
         self.holds: dict[tuple[str, str], int] = {}
         self.paid: dict[tuple[str, str], float] = {}  # what each position was opened at
+        self.stock: list[PaperShares] = []  # shares in the account, as an exercise leaves them
         self.before = lambda: None  # run as an order arrives
 
     def account(self) -> PaperAccount:
@@ -617,6 +618,10 @@ class Account:
         if not self.readable:
             raise BrokerError("could not be reached")
         return [PaperHolding(*key, count, self.paid.get(key, 2.0)) for key, count in self.holds.items() if count]
+
+    def shares(self) -> list[PaperShares]:
+        self.read.append("shares")
+        return list(self.stock)
 
     def orders(self, since: datetime) -> tuple[list[Order], bool]:
         self.read.append("orders")
@@ -1106,7 +1111,8 @@ def test_a_review_reads_the_positions_before_the_orders_and_an_order_that_fills_
     (waiting,) = desk.broker.listed.values()
     desk.broker.listed[waiting.id] = replace(waiting, status="filled", working=False, filled=1, fill_price=idea.bid, filled_at=NOW)
     first = desk.review()
-    assert desk.broker.read == ["positions", "orders"]  # so whatever the positions show has already reached the orders
+    # So whatever the positions show has already reached the orders. The shares are read last, and nothing waits on them.
+    assert desk.broker.read == ["positions", "orders", "shares"]
     assert [(t.id, t.state, t.exits) for t in first.trades] == [(made.id, "open", [])]
     desk.broker.holds[(idea.symbol, "short")] = 1
     assert desk.review().opened_by == {paper.held_id(idea.symbol, "short"): [made.id]}
@@ -1725,3 +1731,105 @@ def test_a_working_order_is_listed_with_the_accounts_word_for_it(client, capsys)
     going = order(held(), "close", status="pending_cancel", filled=0, fill_price=None)
     print_paper(PaperReview(NOW, "paper", True, PaperAccount(3, 1000.0), None, {}, [going], [], {}, []))
     assert "0 filled, pending cancel" in capsys.readouterr().out
+
+
+# -- Shares the account holds (2026-11-30) ---------------------------------------------------------
+# Two calls held to expiry were exercised, and the paper account then held 100 NFLX and 100 SOXL shares. Nothing
+# in the app showed them: the only sign was a smaller figure for what the account could put into options.
+
+SHARE_ROWS = [
+    {"symbol": "EWZ261204C00033000", "asset_class": "us_option", "qty": "1", "side": "long", "avg_entry_price": "0.85"},
+    {"symbol": "NFLX", "asset_class": "us_equity", "qty": "100", "side": "long", "avg_entry_price": "60.78"},
+    {"symbol": "SOXL", "asset_class": "us_equity", "qty": "100", "side": "long", "avg_entry_price": "36.31"},
+]
+
+
+def test_the_shares_an_account_holds_are_read_apart_from_its_options():
+    rows = SHARE_ROWS + [
+        {"symbol": "XYZ", "asset_class": "us_equity", "qty": "-50", "side": "short"},  # a debt of shares, as an assignment can leave
+        {"symbol": "ABC", "asset_class": "us_equity", "qty": "0.5", "side": "long"},
+        {"symbol": "BTCUSD", "asset_class": "crypto", "qty": "0.1", "side": "long"},  # not a share: passed over, as before
+        {"symbol": "GONE", "asset_class": "us_equity", "qty": "0", "side": "long"},
+        {"asset_class": "us_equity", "qty": "5", "side": "long"},
+        "stray",
+    ]
+    account, seen = account_on(lambda request: httpx.Response(200, json=rows))
+    assert account.shares() == [
+        PaperShares("NFLX", "long", 100.0),
+        PaperShares("SOXL", "long", 100.0),
+        PaperShares("XYZ", "short", 50.0),
+        PaperShares("ABC", "long", 0.5),
+    ]
+    assert (seen[0].method, seen[0].url.path) == ("GET", "/v2/positions")
+    # The options are what they were: no share becomes a position to set against the exit rules.
+    assert account.positions() == [PaperHolding("EWZ261204C00033000", "long", 1, 0.85)]
+    assert DemoBroker(DemoMarket()).shares() == []  # nothing in the demo's account is ever exercised
+
+
+def test_the_shares_are_put_into_words_once():
+    said = paper.shares_note
+    assert said([]) is None
+    two = said([PaperShares("SOXL", "long", 100.0), PaperShares("NFLX", "long", 100.0)])
+    assert two == f"The paper account also holds 100 NFLX and 100 SOXL shares. {paper.NOT_FOLLOWED}"
+    assert said([PaperShares("XYZ", "long", 1.0)]).startswith("The paper account also holds 1 XYZ share. ")
+    assert said([PaperShares("XYZ", "short", 100.0)]).startswith("The paper account is also short 100 XYZ shares. ")
+    mixed = [PaperShares("B", "long", 0.5), PaperShares("A", "long", 1500.0), PaperShares("C", "long", 2.0), PaperShares("XYZ", "short", 100.0)]
+    assert said(mixed).startswith("The paper account also holds 1,500 A, 0.5 B and 2 C shares and is short 100 XYZ shares. ")
+    # It says what the app does with shares, which is nothing, and not what the person should do with them.
+    assert not re.search(r"\b(sell|should|consider|hold on)\b", paper.NOT_FOLLOWED, re.I)
+
+
+def test_a_review_names_the_shares_and_does_nothing_else_with_them(desk, scan, capsys):
+    from app.__main__ import print_paper
+
+    idea = scan.ideas[0]
+    desk.send(desk.write_open(scan, idea.symbol, 1, idea.bid).id)
+    before = desk.review()
+    assert before.shares == [] and before.shares_note is None
+    print_paper(before)
+    assert "The paper account also" not in capsys.readouterr().out  # with none held, nothing is said of them
+
+    desk.broker.stock = [PaperShares("NFLX", "long", 100.0), PaperShares("SOXL", "long", 100.0)]
+    on_file = desk.journal.path.read_text(encoding="utf-8")
+    after = desk.review()
+    assert after.shares == desk.broker.stock
+    assert after.shares_note == f"The paper account also holds 100 NFLX and 100 SOXL shares. {paper.NOT_FOLLOWED}"
+    # Named, and that is all. They are no position to set against the rules, and the journal is as it was.
+    assert [h.position.symbol for h in after.positions.holdings] == [idea.symbol]
+    assert after.opened_by == before.opened_by and after.warnings == before.warnings
+    assert [asdict(t) for t in after.trades] == [asdict(t) for t in before.trades]
+    assert desk.journal.path.read_text(encoding="utf-8") == on_file
+    assert len(desk.broker.sent) == 1  # the order that opened the trade, and no other
+    assert desk.broker.read[-3:] == ["positions", "orders", "shares"]
+    json.dumps(asdict(after), default=str, allow_nan=False)
+
+    print_paper(after)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "to put into options. The paper account also holds 100 NFLX and 100 SOXL shares." in out
+    assert paper.NOT_FOLLOWED in out  # in Python's words, the same on every surface
+
+
+def test_shares_that_cannot_be_read_cost_a_review_nothing_else(desk, scan):
+    idea = scan.ideas[0]
+    made = desk.send(desk.write_open(scan, idea.symbol, 1, idea.bid).id)
+
+    def unreachable():
+        raise BrokerError("Alpaca's paper account could not be reached (ReadTimeout).")
+
+    desk.broker.shares = unreachable
+    review = desk.review()
+    assert review.shares == [] and review.shares_note is None
+    assert "The shares in the paper account could not be read: Alpaca's paper account could not be reached (ReadTimeout)." in review.warnings
+    assert [t.state for t in review.trades] == ["open"] and review.opened_by == {f"{idea.symbol}:short": [made.id]}
+
+
+def test_the_page_shows_the_shares_in_pythons_words(client):
+    page = client.get("/").text
+    assert '<p class="sub" id="paper-shares" hidden></p>' in page
+    start = page.index("function renderPaper()")
+    drawn = page[start : page.index("\nfunction ", start + 1)]
+    assert '$("paper-shares").textContent = paper.shares_note || "";' in drawn
+    assert '$("paper-shares").hidden = !paper.shares_note;' in drawn
+    assert "does nothing else" in drawn and "cannot close" not in page  # the words are Python's: the page holds no copy
+    review = client.get("/api/paper").json()
+    assert review["shares"] == [] and review["shares_note"] is None  # the demo's account never holds any

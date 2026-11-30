@@ -32,7 +32,7 @@ from typing import Any, Callable, Protocol
 import httpx
 
 from app import occ
-from app.models import Order, PaperAccount, PaperHolding
+from app.models import Order, PaperAccount, PaperHolding, PaperShares
 
 PAPER_URL = "https://paper-api.alpaca.markets"
 # Statuses after which an order does not change again. Anything else may still fill.
@@ -62,6 +62,10 @@ class Broker(Protocol):
 
     def positions(self) -> list[PaperHolding]:
         """The option positions the account holds."""
+        ...
+
+    def shares(self) -> list[PaperShares]:
+        """The shares the account holds. They are read to be named: no order here is for a stock."""
         ...
 
     def orders(self, since: datetime) -> tuple[list[Order], bool]:
@@ -218,6 +222,20 @@ class AlpacaPaper:
             held.append(PaperHolding(str(row["symbol"]), side, abs(int(quantity)), price))
         return held
 
+    def shares(self) -> list[PaperShares]:
+        rows = self._read("/v2/positions")
+        held = []
+        for row in rows if isinstance(rows, list) else []:
+            # Stocks and funds only. Anything else the account can hold (crypto) is passed over, as it always was.
+            if not isinstance(row, dict) or _is_option(row) or row.get("asset_class") not in (None, "", "us_equity"):
+                continue
+            quantity = _number(row, "qty")
+            if not quantity or not row.get("symbol"):
+                continue
+            side = "short" if row.get("side") == "short" or quantity < 0 else "long"
+            held.append(PaperShares(str(row["symbol"]), side, abs(quantity)))
+        return held
+
     def orders(self, since: datetime) -> tuple[list[Order], bool]:
         found: dict[str, Order] = {}
 
@@ -332,8 +350,8 @@ class DemoBroker:
 
     An order fills at once when its limit reaches the demo's quote: a buy at the
     ask, a sale at the bid. Otherwise it waits, and since the demo's prices never
-    move it waits until it is cancelled. Like the real account, it holds no
-    shares, so it turns away a call sold to open. And it holds a contract one
+    move it waits until it is cancelled. It holds no shares, so it turns away
+    a call sold to open, as Alpaca does for an account without them. And it holds a contract one
     way or the other, so it turns away an order to open the other side of one
     it holds.
     """
@@ -355,6 +373,9 @@ class DemoBroker:
 
     def positions(self) -> list[PaperHolding]:
         return [PaperHolding(symbol, side, count, round(price, 4)) for (symbol, side), (count, price) in self._held.items()]
+
+    def shares(self) -> list[PaperShares]:
+        return []  # nothing in the demo's account is ever exercised or assigned, so it never has any
 
     def orders(self, since: datetime) -> tuple[list[Order], bool]:
         return [o for o in self._orders.values() if o.submitted and o.submitted >= since], True

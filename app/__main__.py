@@ -382,6 +382,8 @@ def print_paper(review: PaperReview, kept: object = None, every: bool = False) -
         said = [f"options level {level}" if level is not None else "", f"${power:,.0f} to put into options" if power is not None else ""]
         if any(said):
             print("Account: " + ", ".join(text for text in said if text) + ".")
+    if review.shares_note:
+        print(textwrap.fill(review.shares_note, 100))
     held = review.positions
     print()
     if held is None:

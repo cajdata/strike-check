@@ -60,6 +60,7 @@
   tbody tr:hover, tbody tr.selected { background: var(--accent-soft); }
   tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .sub { color: var(--muted); font-size: 12px; }
+  #paper-shares { margin: 0 0 10px; }
   .score { display: inline-grid; grid-template-columns: 34px 26px; gap: 6px; align-items: center; }
   .track { height: 6px; border-radius: 3px; background: var(--bar); overflow: hidden; }
   .fill { height: 100%; background: var(--accent); }
@@ -192,6 +193,7 @@
   <div class="stack">
     <section class="panel">
       <h2 id="paper-title">Paper account</h2>
+      <p class="sub" id="paper-shares" hidden></p>
       <div class="scroll" id="paper-held"><p class="empty">Reading the paper account.</p></div>
       <div class="scroll" id="paper-orders"></div>
     </section>
@@ -1157,6 +1159,9 @@ function renderPaper() {
     account.options_level === null ? "" : "Options level " + account.options_level,
     account.buying_power === null ? "" : dollars(account.buying_power) + " to put into options",
   ].filter(Boolean).join(" · ") : "";
+  // Shares the account holds, in Python's words. The app names them and does nothing else with them.
+  $("paper-shares").textContent = paper.shares_note || "";
+  $("paper-shares").hidden = !paper.shares_note;
   if (paper.positions) {
     renderHoldings(paper.positions, book);
     const open = paper.positions.holdings.find((holding) => holding.position.id === book.open) || paper.positions.holdings[0];
@@ -1190,6 +1195,7 @@ async function loadPaper() {
     showNotices(["The paper account could not be loaded: " + err.message], "paper");
     $("paper-title").textContent = BOOKS.paper.plain;
     $("paper-account").textContent = "";
+    $("paper-shares").hidden = true;
     $("paper-held").replaceChildren(el("p", { class: "empty error" }, "The paper account and the journal could not be loaded. Press Refresh to try again."));
     $("paper-detail").replaceChildren(el("p", { class: "empty" }, PICK));
     $("paper-orders").replaceChildren();
