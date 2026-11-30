@@ -305,7 +305,9 @@ in memory, so you can try the whole flow with no keys.
   that order's price.
 - **A fund's options trade for fifteen minutes after its close.** The journal settles at
   the close. If the fund crosses the strike in those minutes, the journal's result and
-  what Alpaca does with the option can differ.
+  what Alpaca does with the option can differ. The one time it has happened, Alpaca went
+  by the close as well: a call in the money at the close and out of it fifteen minutes
+  later was exercised.
 - **Results leave out fees.** Alpaca takes a few cents a contract from the paper
   account's cash, and the journal counts prices only.
 - **Paper trading is one contract at a time.** No spreads, no shares, no market orders
@@ -412,6 +414,6 @@ in memory, so you can try the whole flow with no keys.
 4. **Started:** paper trading on Alpaca, with a journal that records which signals
    worked. Orders you write out and send yourself, the journal and the summary are in.
    It has run against Alpaca's paper account since 2026-11-27: orders that open a
-   trade, their fills, and cancels. A closing order sent from the app, a sale to open
-   and a trade settled at expiry have not been seen there yet.
+   trade, their fills, cancels, and two trades settled at expiry. A closing order sent
+   from the app and a sale to open have not been seen there yet.
 5. Live trading with a human approval on every order.
