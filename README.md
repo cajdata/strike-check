@@ -372,7 +372,9 @@ in memory, so you can try the whole flow with no keys.
 - **A contract that expires today is not rated.** With hours left, a rating would depend
   on how much of the day remains, which the scan does not measure. The contract is still
   listed, the score leaves the comparison with history out, and the scan says so. The
-  implied volatility and the decay shown for it assume half a day is left.
+  implied volatility and the decay shown for it assume half a day is left. On that day
+  the app works both out from the option's own price, whatever the feed sends, so that
+  the chance of profit and the expected move agree with that price.
 - **A rating cannot see a report it has no date for.** When no earnings date is known for
   a stock, the scan says so, because options look expensive right before a report for good
   reason. That covers no source being set, a failed lookup, and a foreign company that

@@ -58,6 +58,32 @@ def test_provider_greeks_are_used_when_complete():
     assert (c.delta, c.theta, c.greeks_source) == (0.51, -0.06, "provider")
 
 
+def test_on_its_last_day_a_contracts_volatility_and_greeks_are_the_apps_own():
+    # The half day taken on expiry day is not the time the feed measures its volatility against. Paired with
+    # it, 30% from the feed with half an hour of trading left gave an expected move of 1.11% where the option's
+    # price bears out 0.52%, and a buyer's chance of profit of 42% where it is 35%.
+    left = 0.5 / 6.5 / 252  # half an hour of a session, as a share of a trading year
+    fair = pricing.price("call", 100.0, 100.0, left, RATE, 0.30)
+    prices = dict(strike=100.0, days=0, bid=fair - 0.01, ask=fair + 0.01)
+    from_feed = dict(iv=0.30, delta=0.51, gamma=0.9, theta=-1.5, vega=0.01)
+
+    def worked_out(**sent) -> ContractAnalysis:
+        c = metrics.analyze_contract(quote(**prices, **sent), 100.0, TODAY, RATE)
+        metrics.apply_expected_moves([c], metrics.atm_by_expiry([c], 100.0), 100.0, TODAY, RATE)
+        return c
+
+    with_feed, alone = worked_out(**from_feed), worked_out()
+    assert (with_feed.iv_source, with_feed.greeks_source) == ("computed", "computed")
+    assert with_feed == alone
+    # Volatility times the root of time is then what the price fixes, whatever the hour.
+    assert alone.expected_move_pct == pytest.approx(0.30 * math.sqrt(left), rel=0.02)
+    assert alone.pop_long == pytest.approx(0.346, abs=0.002) and alone.breakeven_vs_expected == pytest.approx(0.39, abs=0.01)
+
+    # A day out, the feed's figures are used as before.
+    kept = metrics.analyze_contract(quote(days=1, bid=0.5, ask=0.52, **from_feed), 100.0, TODAY, RATE)
+    assert (kept.iv, kept.delta, kept.iv_source, kept.greeks_source) == (0.30, 0.51, "provider", "provider")
+
+
 @pytest.mark.parametrize("bid, ask", [(None, 1.0), (0.0, 1.0), (1.2, 1.0), (1.0, None)])
 def test_unpriceable_quotes_are_dropped(bid, ask):
     assert metrics.analyze_contract(quote(bid=bid, ask=ask, iv=0.3), 100.0, TODAY, RATE) is None

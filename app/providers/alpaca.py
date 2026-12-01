@@ -174,10 +174,11 @@ class AlpacaData:
         dividend), and an option that expired that day had a strike that was not lowered with it.
         """
         now = self._now()
+        # Today's bar is left out until it is final (`_daily`), so until then it is not asked for either.
+        if day > now.date() or (day == now.date() and now.time() < BAR_FINAL):
+            return None
         # The last 15 minutes cannot be asked for, and nothing past the day itself is wanted.
         end = min(datetime.combine(day, clock(23, 59, 59), ET), (now - timedelta(minutes=16)).astimezone(ET))
-        if end.date() < day:
-            return None
         return next((bar.close for bar in self._daily([symbol], day, end, "raw").get(symbol, []) if bar.day == day), None)
 
     def _daily(self, symbols: list[str], start: date, end: datetime, adjustment: str) -> dict[str, list[Bar]]:

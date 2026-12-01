@@ -84,19 +84,29 @@ NOT_FOLLOWED = (
 )
 
 
-def shares_note(shares: list[PaperShares]) -> str | None:
-    """The shares the account holds, in words, for every surface to show as they are. None when it holds none."""
+def _counted(quantity: float) -> str:
+    """A number of shares as a person writes one: 1,500 or 0.00005, and never 5e-05. An account can hold part of a share."""
+    return f"{quantity:,.9f}".rstrip("0").rstrip(".")
+
+
+def shares_note(shares: list[PaperShares], beside_options: bool = True) -> str | None:
+    """The shares the account holds, in words, for every surface to show as they are. None when it holds none.
+
+    They are held "also" only when the account is seen to hold an option. With none, or with its positions not
+    read, the words would stand above "The paper account holds no options."
+    """
+    also = "also " if beside_options else ""
 
     def said(side: str, lead: str) -> str:
         mine = sorted((s for s in shares if s.side == side), key=lambda s: s.symbol)
         if not mine:
             return ""
-        names = [f"{s.quantity:,.10g} {s.symbol}" for s in mine]
+        names = [f"{_counted(s.quantity)} {s.symbol}" for s in mine]
         one = len(mine) == 1 and mine[0].quantity == 1
         return f"{lead} {', '.join(names[:-1])}{' and ' if names[1:] else ''}{names[-1]} share{'' if one else 's'}"
 
-    held = said("long", "also holds")
-    owed = said("short", "is short" if held else "is also short")
+    held = said("long", f"{also}holds")
+    owed = said("short", "is short" if held else f"is {also}short")
     if not (held or owed):
         return None
     return f"The paper account {' and '.join(part for part in (held, owed) if part)}. {NOT_FOLLOWED}"
@@ -249,6 +259,10 @@ def reconcile(
         if order.filled > 0:
             count = min(order.filled, t.remaining)
             t.exits.append(Exit(count, price, _when(order, now), "order", t.closing.rules, order.id))
+            # With no contract left, none is waiting on an order from outside for its price. The third pass
+            # takes that remark back from a trade it looks at, and it no longer looks at this one.
+            if not t.remaining and (t.note or "").startswith(OUTSIDE_NO_PRICE):
+                t.note = None
         t.closing = None
         touched[t.id] = t
 
@@ -267,6 +281,16 @@ def _fill(order: Order) -> float | None:
     """
     price = order.fill_price
     return round(price, 4) if price is not None and positions.MIN_PRICE <= price <= positions.MAX_PRICE else None
+
+
+def _close(price: float) -> str:
+    """A stock's close: to the cent, or finer when it is not a whole cent ($100.004).
+
+    Rounded to the cent, a close a hair over a strike read as the strike itself, beside a note that the
+    option was in the money. Six places show any gap wider than `PRICE_TOLERANCE`.
+    """
+    whole, _, rest = f"{price:,.6f}".rstrip("0").partition(".")
+    return f"${whole}.{rest.ljust(2, '0')}"
 
 
 def _when(order: Order, now: datetime) -> datetime:
@@ -301,21 +325,35 @@ def _unheld(
     spare = {o.id: o.filled - taken.get(o.id, 0) for o in outside if not o.working and o.filled > 0 and _fill(o) is not None}
     groups: dict[tuple[str, str], list[Trade]] = {}
     for t in trades:
-        if t.state == "open" and t.id not in skip:
+        # A trade whose closing order filled in this same look has no contract left, though it is "open" until
+        # it is settled. It is no longer one whose contracts can be missing, nor the oldest trade on a contract.
+        if t.state == "open" and t.remaining > 0 and t.id not in skip:
             groups.setdefault((t.symbol, t.side), []).append(t)
 
     changed: list[Trade] = []
 
-    def remark(t: Trade, said: str | None) -> None:
-        """Say that a trade is waiting on an order from outside for its price, or take that back."""
-        if (said or (t.note or "").startswith(OUTSIDE_NO_PRICE)) and t.note != said:
-            t.note = said
-            changed.append(journals.settle(t))
+    def remark(mine: list[Trade], on: Trade | None, said: str | None) -> None:
+        """Say on one trade that its contracts wait on an order from outside for a price, and take that back from every other.
+
+        From every other, and not only from the one that carried it last: which trade is the oldest on a
+        contract changes when one opens late or closes.
+        """
+        for t in mine:
+            wanted = said if t is on else None
+            if (wanted or (t.note or "").startswith(OUTSIDE_NO_PRICE)) and t.note != wanted:
+                t.note = wanted
+                changed.append(journals.settle(t))
 
     for (symbol, side), mine in groups.items():
         if any(t.closing for t in mine):
             continue  # a closing order is still working, and may have filled in part: wait for it to end
         closes = "sell" if side == "long" else "buy"
+        # How many of these contracts the account no longer holds. With none gone, no order from outside has
+        # closed any of them, whatever it filled: the account can hold more of a contract than was opened from here.
+        missing = sum(t.remaining for t in mine) - have.get((symbol, side), 0)
+        if missing <= 0:
+            remark(mine, None, None)
+            continue
         # An order this app did not send is waited for in the same two cases as one it did. Still working, it
         # may have filled in part, and the contracts that have gone are taken to be its own. Ended with
         # contracts filled and no price given for them, it is asked after again: nothing is made up for it.
@@ -327,12 +365,14 @@ def _unheld(
             # One from before the oldest trade opened closed none of these, as below.
             if not o.working and o.fill_price is None and _when(o, now) >= (oldest.opened or oldest.ordered)
         )
-        if any(o.working for o in theirs) or unpriced_fills > 0:
-            said = f"{OUTSIDE_NO_PRICE} filled {unpriced_fills} of these contracts, and the account gives no price for them. It is asked again at the next refresh."
-            remark(oldest, said if unpriced_fills > 0 else None)
+        if unpriced_fills > 0:
+            # No more of these contracts than have gone: such an order may have closed others beside them.
+            said = f"{OUTSIDE_NO_PRICE} filled {min(unpriced_fills, missing)} of these contracts, and the account gives no price for them. It is asked again at the next refresh."
+            remark(mine, oldest, said)
             continue
-        remark(oldest, None)
-        missing = sum(t.remaining for t in mine) - have.get((symbol, side), 0)
+        remark(mine, None, None)
+        if any(o.working for o in theirs):
+            continue
         # The oldest trade on a contract is taken to be the one that was closed first.
         for t in sorted(mine, key=lambda t: t.opened or t.ordered):
             if missing <= 0:
@@ -355,7 +395,7 @@ def _unheld(
                     exercised = worth >= EXERCISED - PRICE_TOLERANCE
                     paid = round(worth, 4) if exercised else 0.0
                     t.exits.append(Exit(count, paid, datetime.combine(t.expiry, clock(16, 0), ET), "expiry"))
-                    t.note = f"Held to expiry, with {t.underlying} closing at ${close:,.2f}. " + (
+                    t.note = f"Held to expiry, with {t.underlying} closing at {_close(close)}. " + (
                         f"Exercising it paid {holdings.dollars(paid)} a share. An option that expires in the money is exercised or "
                         "assigned, which leaves shares in the paper account, or a debt of them. This app does not follow those."
                         if exercised
@@ -728,7 +768,7 @@ class PaperDesk:
                 summary=signals.summary(trades),
                 warnings=list(dict.fromkeys(warnings)),
                 shares=shares or [],
-                shares_note=shares_note(shares or []),
+                shares_note=shares_note(shares or [], beside_options=bool(held)),
             )
 
     def _held_review(
