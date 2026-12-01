@@ -183,6 +183,23 @@ def test_one_days_close_is_asked_for_as_it_printed_and_for_that_day_alone():
     assert market.close_on("COST", date(2026, 11, 25)) is None and len(seen) == asked_so_far
 
 
+def test_a_close_that_cannot_be_final_yet_is_not_asked_for():
+    # Today's bar is left out until 4:20 p.m. Before then the request for it was made all the same, and its answer
+    # dropped: one request at every look at the paper account, for each trade waiting on that day's close.
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"bars": {"COST": [{"t": "2026-11-24T05:00:00Z", "c": 1091.71, "v": 1}]}, "next_page_token": None})
+
+    for hour, minute in ((0, 5), (12, 0), (16, 19)):
+        early = alpaca(handler, now=lambda: datetime(2026, 11, 24, hour, minute, tzinfo=ET))
+        assert early.close_on("COST", date(2026, 11, 24)) is None
+    assert seen == []
+    final = alpaca(handler, now=lambda: datetime(2026, 11, 24, 16, 20, tzinfo=ET))
+    assert final.close_on("COST", date(2026, 11, 24)) == 1091.71 and len(seen) == 1
+
+
 def test_rate_limits_are_retried_and_other_errors_raise():
     calls = []
 

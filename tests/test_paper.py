@@ -1833,3 +1833,113 @@ def test_the_page_shows_the_shares_in_pythons_words(client):
     assert "does nothing else" in drawn and "cannot close" not in page  # the words are Python's: the page holds no copy
     review = client.get("/api/paper").json()
     assert review["shares"] == [] and review["shares_note"] is None  # the demo's account never holds any
+
+
+# -- The fourth outside review (2026-11-30). Each test below failed before its fix. ---------------------------------
+
+
+def test_a_trade_closed_in_this_look_is_not_the_oldest_still_on_its_contract():
+    # Two trades on one contract. The older is closed by its own order in this look, and an order typed in at
+    # Alpaca has filled with no price. Until it was settled the older was still "open", so it was taken for the
+    # oldest trade on the contract and given the remark. Nothing took that back from a trade that had closed.
+    older, newer = held(ordered=NOW - timedelta(days=2)), held(ordered=NOW - timedelta(days=1))
+    older.closing = ClosingOrder("sc-older-c1", 1, 0.95, NOW, ())
+    own = order(older, "close", fill_price=0.95, id="own-close")
+    bare = order(newer, "close", fill_price=None, id="typed-in")
+    reconcile([older, newer], [own, bare], [], TODAY, NOW)
+    assert (older.state, older.note, older.pnl) == ("closed", None, 105.0)
+    assert newer.state == "open" and newer.note.startswith(paper.OUTSIDE_NO_PRICE)
+    reconcile([older, newer], [own, replace(bare, fill_price=1.25)], [], TODAY, NOW)
+    assert (newer.state, newer.note, newer.pnl) == ("closed", None, 75.0) and older.note is None
+
+
+def test_an_order_from_outside_is_not_waited_for_while_none_of_the_trades_contracts_has_gone():
+    # The account can hold more of a contract than was opened from here. One opened at Alpaca was closed there by
+    # an order that gave no price yet, and the trade's own was still in the account. The trade was told an order
+    # from outside had filled one of its contracts, over the note that said how its opening order had ended. When
+    # the price came the remark went, and that note with it.
+    t = trade(quantity=2)
+    reconcile([t], [order(t, status="canceled", filled=1, fill_price=2.0)], None, TODAY, NOW)
+    said = "1 of the 2 contracts ordered were filled."
+    assert (t.state, t.quantity, t.note) == ("open", 1, said)
+    bare = order(t, "close", fill_price=None, id="typed-in")
+    still_there = [PaperHolding(t.symbol, "short", 1, 2.0)]
+    assert reconcile([t], [bare], still_there, TODAY, NOW) == [] and t.note == said
+    assert reconcile([t], [replace(bare, fill_price=1.25)], still_there, TODAY, NOW) == [] and (t.exits, t.note) == ([], said)
+
+    # And such an order is said to have filled no more of these contracts than have gone. This one closed two:
+    # one of the trade's two, and one that was opened at Alpaca.
+    two = held(quantity=2)
+    both = order(two, "close", fill_price=None, id="typed-in")
+    one_left = [PaperHolding(two.symbol, "short", 1, 2.0)]
+    reconcile([two], [both], one_left, TODAY, NOW)
+    assert "filled 1 of these contracts" in two.note
+    reconcile([two], [replace(both, fill_price=1.25)], one_left, TODAY, NOW)
+    assert (two.state, two.note, two.exits) == ("open", None, [Exit(1, 1.25, both.filled_at, "outside", None, "typed-in")])
+
+
+def test_the_remark_about_an_order_from_outside_is_taken_back_from_whichever_trade_has_it():
+    # It was taken back from the oldest trade on the contract and from no other, and which trade that is can
+    # change. Here an order sent before the second trade's ends cancelled with one contract filled and no fill
+    # time, so its trade opened when the order was sent: before the trade that has the remark.
+    first = trade(quantity=2, ordered=NOW - timedelta(days=3))
+    second = held(ordered=NOW - timedelta(days=1))
+    bare = order(second, "close", fill_price=None, id="typed-in")
+    reconcile([first, second], [order(first, status="new"), bare], [], TODAY, NOW)
+    assert first.state == "ordered" and second.note.startswith(paper.OUTSIDE_NO_PRICE)
+    ended = order(first, status="canceled", filled=1, fill_price=2.0, submitted=first.ordered)
+    reconcile([first, second], [ended, bare], [], TODAY, NOW)
+    assert first.state == "open" and first.opened < second.opened
+    one_left = [PaperHolding(second.symbol, "short", 1, 2.0)]
+    reconcile([first, second], [ended, replace(bare, fill_price=1.25)], one_left, TODAY, NOW)
+    assert first.state == "closed" and [(e.how, e.price) for e in first.exits] == [("outside", 1.25)]
+    assert (second.state, second.exits, second.note) == ("open", [], None)
+
+    # Nor did it go when the trade's own closing order then took its last contract. The first two passes knew
+    # nothing of the remark, and the third does not look at a trade with no contract left.
+    t = held()
+    bare = order(t, "close", fill_price=None, id="typed-in")
+    reconcile([t], [bare], [], TODAY, NOW)
+    assert t.note.startswith(paper.OUTSIDE_NO_PRICE)
+    t.closing = ClosingOrder("sc-x-c1", 1, 0.95, NOW, ())
+    reconcile([t], [bare, order(t, "close", fill_price=0.95, id="own-close")], [], TODAY, NOW)
+    assert (t.state, t.note, t.pnl) == ("closed", None, 105.0)
+
+
+def test_part_of_a_share_is_counted_as_a_person_writes_it():
+    # Alpaca keeps part of a share to nine places. Below a ten-thousandth of one it came out as "5e-05 BRK.A shares".
+    said = paper.shares_note
+    assert said([PaperShares("BRK.A", "long", 0.00005)]).startswith("The paper account also holds 0.00005 BRK.A shares. ")
+    assert said([PaperShares("XYZ", "long", 0.123456789)]).startswith("The paper account also holds 0.123456789 XYZ shares. ")
+    assert said([PaperShares("XYZ", "short", 12_345_678_901.0)]).startswith("The paper account is also short 12,345,678,901 XYZ shares. ")
+
+
+def test_shares_are_also_held_only_beside_an_option(desk, scan):
+    # Once the account's last option had gone, "also holds 100 NFLX shares" stood above "holds no options".
+    stock = [PaperShares("NFLX", "long", 100.0), PaperShares("XYZ", "short", 50.0)]
+    alone = paper.shares_note(stock, beside_options=False)
+    assert alone == f"The paper account holds 100 NFLX shares and is short 50 XYZ shares. {paper.NOT_FOLLOWED}"
+    assert paper.shares_note(stock[1:], beside_options=False).startswith("The paper account is short 50 XYZ shares. ")
+    desk.broker.stock = stock
+    assert desk.review().shares_note == alone
+    # Nor are they "also" held when what the account holds could not be read.
+    desk.broker.readable = False
+    assert desk.review().shares_note == alone
+    desk.broker.readable = True
+    idea = scan.ideas[0]
+    desk.send(desk.write_open(scan, idea.symbol, 1, idea.bid).id)
+    assert desk.review().shares_note.startswith("The paper account also holds 100 NFLX shares and is short 50 XYZ shares. ")
+
+
+def test_a_close_a_hair_over_the_strike_is_not_shown_as_the_strike():
+    # "Held to expiry, with XYZ closing at $100.00. It expired worthless: in the money by less than a cent".
+    def note(close: float, strike: float = 100.0) -> str:
+        t = held(expiry=TODAY - timedelta(days=4), ordered=NOW - timedelta(days=40), side="long", limit=3.0, kind="call", strike=strike)
+        reconcile([t], [], [], TODAY, NOW, close_on=lambda underlying, day: close)
+        return t.note
+
+    assert note(100.004).startswith("Held to expiry, with XYZ closing at $100.004. It expired worthless: in the money by less than a cent")
+    assert "closing at $100.00001. " in note(100.00001)
+    # A close in whole cents reads as it did, with its thousands apart.
+    assert "closing at $1,097.91. Exercising it paid $97.91 a share." in note(1097.91, strike=1000.0)
+    assert "closing at $99.50. It expired worthless." in note(99.5)

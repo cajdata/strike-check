@@ -24,8 +24,10 @@ PRICE_TOLERANCE = 1e-6
 def years_to_expiry(expiry: date, today: date) -> float:
     # Half a day on expiry day itself keeps the formulas finite. It is not a measure of the time left, which
     # depends on the hour. What an option's own price fixes survives that (the chance of profit, delta, the
-    # breakeven against the expected move: each goes by volatility times the root of time). What sets the
-    # price beside a history in whole days does not, and is left out on that day (`risk.LAST_DAY`).
+    # breakeven against the expected move: each goes by volatility times the root of time), so long as the
+    # volatility was solved from that price against the same half day. So on that day it always is
+    # (`analyze_contract`). What sets the price beside a history in whole days does not survive, and is left
+    # out on that day (`risk.LAST_DAY`).
     return max((expiry - today).days, 0.5) / 365.0
 
 
@@ -48,14 +50,21 @@ def analyze_contract(q: OptionQuote, spot: float, today: date, rate: float) -> C
     if mid < intrinsic - PRICE_TOLERANCE or breakeven <= 0:
         return None
 
-    if q.iv and q.iv > 0:
+    # On a contract's last day the feed's volatility and Greeks are not used. The feed measures its
+    # volatility against a time to expiry of its own, which is not the half day taken here. Paired with the
+    # half day it gives a chance of profit and an expected move that the option's price does not bear out:
+    # a volatility measured against half an hour of trading gives an expected move twice too wide. The
+    # app's own are solved against the half day, which is what the scan says of the figures it shows for
+    # such a contract (`risk.LAST_DAY`).
+    own = dte < 1
+    if q.iv and q.iv > 0 and not own:
         iv, iv_source = q.iv, "provider"
     else:
         iv, iv_source = pricing.implied_vol(q.kind, mid, spot, q.strike, t, rate), "computed"
     if iv is None:
         return None
 
-    if None not in (q.delta, q.gamma, q.theta, q.vega):
+    if None not in (q.delta, q.gamma, q.theta, q.vega) and not own:
         delta, gamma, theta, vega, greeks_source = q.delta, q.gamma, q.theta, q.vega, "provider"
     else:
         g = pricing.greeks(q.kind, spot, q.strike, t, rate, iv)
