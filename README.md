@@ -190,6 +190,10 @@ volatility is priced" uses the same history-based comparison as the rating, so t
 rating is shown beside the score, not added into it a second time. Every weight and
 threshold is in `app/analysis/scoring.py`; the rating's are in `app/analysis/risk.py`.
 
+Under the buy lens delta counts for a quarter of the score, more than any other part. An
+option that is nearly all exercise value does well on the other four, and with less
+weight on delta such options led scans of contracts a week or less from expiry.
+
 ## Positions
 
 A scan is for what you might open. The Positions view, and `python -m app positions`,
@@ -362,6 +366,9 @@ in memory, so you can try the whole flow with no keys.
   dividend are approximate.
 - **Risk and reward assumes history repeats** and takes no view on direction. It is a
   comparison of price with past behavior, and past volatility is a rough guide at best.
+- **Within a week of expiry the score has less to go on.** A contract near the money
+  then loses more than 4% of its price a day, which gets no marks for decay, so decay
+  tells none of those contracts apart.
 - **A contract that expires today is not rated.** With hours left, a rating would depend
   on how much of the day remains, which the scan does not measure. The contract is still
   listed, the score leaves the comparison with history out, and the scan says so. The
