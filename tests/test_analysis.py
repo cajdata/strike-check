@@ -224,6 +224,26 @@ def test_score_is_the_weighted_sum_of_its_components(lens):
     assert c.pop == pytest.approx(c.pop_long if lens == "buy" else 1 - c.pop_long)
 
 
+@pytest.mark.parametrize("lens", ["buy", "sell"])
+def test_a_lens_weights_add_up_to_the_whole_score(lens):
+    assert sum(scoring.LENSES[lens]["weights"].values()) == pytest.approx(1.0)
+
+
+def test_a_contract_that_is_nearly_all_exercise_value_does_not_lead_a_scan_a_week_out():
+    # The readings of the scans of 2026-11-27 and 2026-11-30, a week or less from expiry. A put at -0.91
+    # delta has a tight spread against its price, little decay against its price and a breakeven beside the
+    # stock. A contract near the money has no marks for decay that close to expiry. With delta at 15% of the
+    # score the first ranked ahead of the second: 83.9 against 76.5.
+    readings = {"spread_pct": 0.02, "open_interest": 500, "history_vol": 0.40}
+    beside_the_stock = analyzed(kind="put", delta=-0.91, breakeven_vs_expected=0.03, theta_pct_per_day=0.0065, **readings)
+    near_the_money = analyzed(delta=0.45, breakeven_vs_expected=0.51, theta_pct_per_day=0.06, **readings)
+    for c in (beside_the_stock, near_the_money):
+        scoring.score(c, "buy")
+    assert beside_the_stock.components["delta_fit"] == 0.0 and beside_the_stock.components["decay"] > 0.95
+    assert near_the_money.components["delta_fit"] == 1.0 and near_the_money.components["decay"] == 0.0
+    assert near_the_money.score > beside_the_stock.score
+
+
 def test_volatility_is_judged_against_the_stocks_own_history():
     # Implied volatility is 30%. History says 40% (cheap), 30% (in line) or 15% (rich).
     cheap, in_line, rich = (analyzed(history_vol=v) for v in (0.40, 0.30, 0.15))

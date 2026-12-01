@@ -12,7 +12,10 @@ from app.models import ContractAnalysis
 # (zero, one) pairs: the value that scores 0 and the value that scores 1.
 LENSES: dict[str, dict] = {
     "buy": {  # long calls and long puts
-        "weights": {"liquidity": 0.25, "breakeven": 0.25, "vol_value": 0.20, "decay": 0.15, "delta_fit": 0.15},
+        # Delta has a quarter of the score. At 0.15 a contract that is nearly all exercise value led the list
+        # on a scan a week or less out. So close to expiry no contract near the money has any marks for decay,
+        # which cancelled the 0.15 it earned on delta, and the one beside the stock won on breakeven.
+        "weights": {"liquidity": 0.22, "breakeven": 0.22, "vol_value": 0.18, "decay": 0.13, "delta_fit": 0.25},
         "breakeven_vs_expected": (1.5, 0.0),  # breakeven closer than the expected move is better
         "iv_vs_history": (1.6, 0.9),  # cheaper volatility is better for a buyer
         "theta_pct_per_day": (0.04, 0.005),
